@@ -285,6 +285,30 @@ mod tests {
     }
 
     #[test]
+    fn streaming_hash_matches_reference_implementation_for_all_variants() {
+        let data = b"reference compatibility across arbitrary input chunk boundaries";
+        for variant in [Variant::H1, Variant::H2, Variant::H3] {
+            let reference_variant = match variant {
+                Variant::H1 => pequalnphash::Variant::Hash1,
+                Variant::H2 => pequalnphash::Variant::Hash2,
+                Variant::H3 => pequalnphash::Variant::Hash3,
+            };
+            let input = pequalnphash::Input {
+                context: IPFS_FILE_CONTEXT,
+                payload: data,
+                ..Default::default()
+            };
+            let expected = pequalnphash::digest(
+                reference_variant,
+                pequalnphash::Mode::Deterministic,
+                &input,
+            ).unwrap();
+            let (_, actual_cid) = stream_hash(data, variant, 7);
+            assert_eq!(actual_cid.hash().digest(), expected.as_slice());
+        }
+    }
+
+    #[test]
     fn empty_file_has_valid_cidv1_identities() {
         for variant in [Variant::H1, Variant::H2, Variant::H3] {
             let (raw, full) = stream_hash(b"", variant, 64);
