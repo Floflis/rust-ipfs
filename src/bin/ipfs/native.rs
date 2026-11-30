@@ -150,9 +150,9 @@ struct PequalnpArgs {
 #[derive(Debug, Subcommand)]
 enum PequalnpCommand {
     /// Print the secondary identity stored for a UnixFS root CID.
-    Get { unixfs_cid: String },
+    Get { unixfs_cid: String, profile: String },
     /// Recompute BLAKE3 and pequalnpHash for a local file and compare with its stored record.
-    Verify { unixfs_cid: String, file: PathBuf },
+    Verify { unixfs_cid: String, profile: String, file: PathBuf },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -421,10 +421,11 @@ async fn run_pequalnp(args: PequalnpArgs) -> anyhow::Result<()> {
 
     let result: anyhow::Result<()> = async {
         match args.command {
-            PequalnpCommand::Get { unixfs_cid } => {
+            PequalnpCommand::Get { unixfs_cid, profile } => {
                 let cid: Cid = unixfs_cid.parse().context("invalid UnixFS root CID")?;
+                let variant = Variant::parse(&profile)?;
                 let value = ipfs.repo().data_store()
-                    .get(&pequalnp::binding_key(&cid))
+                    .get(&pequalnp::binding_key(&cid, variant))
                     .await?
                     .context("no pequalnpHash binding is stored for this UnixFS root CID")?;
                 let record: BindingRecord = serde_json::from_slice(&value)
@@ -432,10 +433,11 @@ async fn run_pequalnp(args: PequalnpArgs) -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&record)?);
                 Ok(())
             }
-            PequalnpCommand::Verify { unixfs_cid, file } => {
+            PequalnpCommand::Verify { unixfs_cid, profile, file } => {
                 let cid: Cid = unixfs_cid.parse().context("invalid UnixFS root CID")?;
+                let variant = Variant::parse(&profile)?;
                 let value = ipfs.repo().data_store()
-                    .get(&pequalnp::binding_key(&cid))
+                    .get(&pequalnp::binding_key(&cid, variant))
                     .await?
                     .context("no pequalnpHash binding is stored for this UnixFS root CID")?;
                 let record: BindingRecord = serde_json::from_slice(&value)
@@ -443,7 +445,9 @@ async fn run_pequalnp(args: PequalnpArgs) -> anyhow::Result<()> {
                 if record.schema != 1 || record.unixfs_root_cid != cid.to_string() {
                     bail!("stored pequalnpHash binding has an unsupported schema or mismatched root CID");
                 }
-                let variant = Variant::parse(&record.profile)?;
+                if record.profile != variant.as_str() {
+                    bail!("stored pequalnpHash profile does not match the requested profile");
+                }
                 let (raw_blake3_cid, full_pequalnp_cid, payload_size) =
                     pequalnp::hash_file(&file, variant)?;
                 if raw_blake3_cid.to_string() != record.raw_blake3_cid
@@ -569,7 +573,7 @@ async fn add_file(
         let value = serde_json::to_vec(&record)?;
         ipfs.repo()
             .data_store()
-            .put(&pequalnp::binding_key(&unixfs_root), &value)
+            .put(&pequalnp::binding_key(&unixfs_root, variant), &value)
             .await
             .context("cannot persist pequalnpHash identity binding")?;
     }
