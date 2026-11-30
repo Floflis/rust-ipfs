@@ -32,7 +32,7 @@ use rust_ipfs::{
     name = "ipfs",
     version,
     about = "Rust-IPFS command-line interface",
-    long_about = "Rust-IPFS native command-line interface.\n\nAvailable commands:\n  add  Import files and directories using the UnixFS content-addressing profile.\n  cid  Generate a standalone whole-file CID using an explicit hash profile.\n\nRun 'ipfs <COMMAND> --help' for command-specific options.",
+    long_about = "Rust-IPFS native command-line interface.\n\nAvailable commands:\n  add  Import files and directories using the UnixFS content-addressing profile.\n  cid  Generate a standalone whole-file CID using an explicit hash profile.\n  pequalnp  Inspect or verify a stored secondary identity.\n\nRun 'ipfs <COMMAND> --help' for command-specific options.",
     after_help = "WARNING: 'cid --iroh-hash' currently rejects files of 10 MB (10,000,000 bytes) or larger. This is a temporary CLI policy limit, not a BLAKE3 algorithm limit."
 )]
 struct Cli {
