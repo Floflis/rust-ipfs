@@ -458,7 +458,7 @@ async fn run_pequalnp(args: PequalnpArgs) -> anyhow::Result<()> {
                 }
 
                 let rebuilt_root = compute_unixfs_root(
-                    ipfs,
+                    &ipfs,
                     &file,
                     Version::V1,
                     Code::Blake3_256,
