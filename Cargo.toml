@@ -106,6 +106,8 @@ zeroize = "1.8.1"
 [dependencies]
 anyhow.workspace = true
 blake3 = "1.8.5"
+sha3 = "0.10.8"
+skein = "0.2.0"
 async-rt.workspace = true
 async-stream.workspace = true
 async-trait.workspace = true
