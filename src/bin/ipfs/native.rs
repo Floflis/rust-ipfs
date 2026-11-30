@@ -419,7 +419,7 @@ async fn run_pequalnp(args: PequalnpArgs) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to open Rust-IPFS repository at {}", repo_path.display()))?;
 
-    let result = async {
+    let result: anyhow::Result<()> = async {
         match args.command {
             PequalnpCommand::Get { unixfs_cid } => {
                 let cid: Cid = unixfs_cid.parse().context("invalid UnixFS root CID")?;
@@ -452,7 +452,32 @@ async fn run_pequalnp(args: PequalnpArgs) -> anyhow::Result<()> {
                 {
                     bail!("verification failed: the file does not match its stored BLAKE3 + pequalnpHash identities");
                 }
-                println!("verified {}", record.pequalnp_cid);
+
+                // Rebuild the UnixFS file root in hash-only mode using the import
+                // profile fixed by this feature: CIDv1, BLAKE3, 256 KiB chunks,
+                // raw leaves and no UnixFS metadata.
+                let mut add = ipfs
+                    .add_unixfs(file.clone())
+                    .cid_version(Version::V1)
+                    .hasher(Code::Blake3_256)
+                    .raw_leaves(true)
+                    .pin(false)
+                    .only_hash();
+                let mut rebuilt_root = None;
+                while let Some(status) = add.next().await {
+                    match status {
+                        UnixfsStatus::ProgressStatus { .. } => {}
+                        UnixfsStatus::FailedStatus { error, .. } => return Err(error.into()),
+                        UnixfsStatus::CompletedStatus { path, .. } => {
+                            rebuilt_root = path.root().cid().copied();
+                        }
+                    }
+                }
+                if rebuilt_root != Some(cid) {
+                    bail!("verification failed: the file does not rebuild to the stored BLAKE3 UnixFS root CID");
+                }
+
+                println!("verified {} (BLAKE3 UnixFS + raw BLAKE3 + pequalnpHash)", record.pequalnp_cid);
                 Ok(())
             }
         }
