@@ -8,6 +8,7 @@ use std::path::Path;
 
 use anyhow::{Context, ensure};
 use ipld_core::cid::Cid;
+use multibase::{Base, encode as encode_multibase};
 use multihash::Multihash;
 use sha3::{Digest, Sha3_512};
 use skein::{Skein1024_1024, Skein256_256, Skein512_512};
@@ -174,7 +175,7 @@ impl StreamHasher {
         Ok(())
     }
 
-    pub fn finalize(self) -> anyhow::Result<(Cid, Cid)> {
+    pub fn finalize(self) -> anyhow::Result<(Cid, String)> {
         ensure!(
             self.bytes_seen == self.expected_len,
             "input length changed while hashing: expected {} bytes, read {}",
@@ -201,9 +202,16 @@ impl StreamHasher {
         }
 
         ensure!(digest.len() == self.variant.digest_len(), "invalid pequalnpHash digest length");
-        let full_mh = Multihash::<256>::wrap(self.variant.multihash_code(), &digest)
-            .context("cannot encode experimental pequalnpHash multihash")?;
-        let full_cid = Cid::new_v1(RAW_CODEC, full_mh);
+        // ipld_core::cid::Cid is CidGeneric<64>; H2 and H3 exceed that
+        // in-memory digest limit. Encode the full CIDv1 envelope directly so
+        // the complete experimental digest is preserved without truncation.
+        let mut full_cid_bytes = Vec::with_capacity(16 + digest.len());
+        encode_varint(1, &mut full_cid_bytes); // CIDv1
+        encode_varint(RAW_CODEC, &mut full_cid_bytes);
+        encode_varint(self.variant.multihash_code(), &mut full_cid_bytes);
+        encode_varint(digest.len() as u64, &mut full_cid_bytes);
+        full_cid_bytes.extend_from_slice(&digest);
+        let full_cid = encode_multibase(Base::Base32Lower, full_cid_bytes);
 
         let raw_digest = self.raw_blake3.finalize();
         let raw_mh = Multihash::<64>::wrap(0x1e, raw_digest.as_bytes())
@@ -215,7 +223,7 @@ impl StreamHasher {
 }
 
 /// Hash a file incrementally. Memory use is bounded by the fixed read buffer.
-pub fn hash_file(path: &Path, variant: Variant) -> anyhow::Result<(Cid, Cid, u64)> {
+pub fn hash_file(path: &Path, variant: Variant) -> anyhow::Result<(Cid, String, u64)> {
     let metadata = std::fs::metadata(path)
         .with_context(|| format!("cannot inspect {}", path.display()))?;
     ensure!(metadata.is_file(), "pequalnpHash input must be a regular file");
@@ -263,7 +271,19 @@ mod tests {
     use ipld_core::cid::Version;
     use std::io::Cursor;
 
-    fn stream_hash(data: &[u8], variant: Variant, chunk_size: usize) -> (Cid, Cid) {
+    fn decode_varint(input: &[u8], offset: &mut usize) -> anyhow::Result<u64> {
+        let mut value = 0u64;
+        let mut shift = 0;
+        loop {
+            let byte = *input.get(*offset).context("truncated test varint")?;
+            *offset += 1;
+            value |= ((byte & 0x7f) as u64) << shift;
+            if byte & 0x80 == 0 { return Ok(value); }
+            shift += 7;
+        }
+    }
+
+    fn stream_hash(data: &[u8], variant: Variant, chunk_size: usize) -> (Cid, String) {
         let mut hasher = StreamHasher::new(variant, data.len() as u64).unwrap();
         let mut reader = Cursor::new(data);
         let mut buffer = vec![0u8; chunk_size.max(1)];
@@ -304,7 +324,9 @@ mod tests {
                 &input,
             ).unwrap();
             let (_, actual_cid) = stream_hash(data, variant, 7);
-            assert_eq!(actual_cid.hash().digest(), expected.as_slice());
+            let expected_cid_bytes = pequalnphash::encode_cidv1_raw(reference_variant, &expected).unwrap();
+            let (_, actual_cid_bytes) = multibase::decode(&actual_cid).unwrap();
+            assert_eq!(actual_cid_bytes, expected_cid_bytes);
         }
     }
 
@@ -315,10 +337,12 @@ mod tests {
             assert_eq!(raw.version(), Version::V1);
             assert_eq!(raw.codec(), RAW_CODEC);
             assert_eq!(raw.hash().code(), 0x1e);
-            assert_eq!(full.version(), Version::V1);
-            assert_eq!(full.codec(), RAW_CODEC);
-            assert_eq!(full.hash().code(), variant.multihash_code());
-            assert_eq!(full.hash().digest().len(), variant.digest_len());
+            let (_, full_bytes) = multibase::decode(&full).unwrap();
+            assert_eq!(&full_bytes[..2], &[0x01, 0x55]);
+            let mut offset = 2;
+            assert_eq!(decode_varint(&full_bytes, &mut offset).unwrap(), variant.multihash_code());
+            assert_eq!(decode_varint(&full_bytes, &mut offset).unwrap(), variant.digest_len() as u64);
+            assert_eq!(full_bytes.len() - offset, variant.digest_len());
         }
     }
 }
