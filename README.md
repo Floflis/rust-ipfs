@@ -130,8 +130,8 @@ cargo run --bin ipfs -- add --hash blake3 ./asset.bin
 cargo run --bin ipfs -- add --hash blake3 --pequalnp-hash h1 ./asset.bin
 
 # Inspect or verify the preserved secondary identity by its UnixFS file-root CID.
-cargo run --bin ipfs -- pequalnp get <unixfs-root-cid>
-cargo run --bin ipfs -- pequalnp verify <unixfs-root-cid> ./asset.bin
+cargo run --bin ipfs -- pequalnp get <unixfs-root-cid> h1
+cargo run --bin ipfs -- pequalnp verify <unixfs-root-cid> h1 ./asset.bin
 
 # Generate a whole-file CIDv1 raw+BLAKE3 identity matching an Iroh blob hash.
 cargo run --bin ipfs -- cid --iroh-hash ./asset.bin
@@ -186,7 +186,7 @@ ipfs pequalnp get <unixfs-root-cid>
 ipfs pequalnp verify <unixfs-root-cid> ./retrieved-file.bin
 ```
 
-Verification recomputes the raw BLAKE3 CID and full pequalnpHash CID, then rebuilds the BLAKE3 UnixFS root using the feature's fixed profile (CIDv1, 256 KiB chunks, raw leaves, no UnixFS metadata). The record is local repository metadata, not a signed portable attestation. Do not trust a record copied from an untrusted peer without authenticating its association separately.
+Verification recomputes the raw BLAKE3 CID and full pequalnpHash CID, then rebuilds the BLAKE3 UnixFS root using the feature's fixed profile (CIDv1, 256 KiB chunks, raw leaves, no UnixFS metadata). H1, H2 and H3 records are stored separately for the same UnixFS root CID. The record is local repository metadata, not a signed portable attestation. Do not trust a record copied from an untrusted peer without authenticating its association separately.
 
 This feature is opt-in. It requires `--hash blake3`, and it cannot be combined with `--only-hash` because the secondary mapping is intentionally persisted. In recursive directory imports, a binding is stored for each imported file root, not for the enclosing directory root. The experimental pequalnpHash Multihash codes are not registered standards; other implementations must explicitly recognize them.
 
