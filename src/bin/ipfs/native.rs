@@ -402,6 +402,65 @@ async fn add_inputs(
     Ok(())
 }
 
+
+async fn run_pequalnp(args: PequalnpArgs) -> anyhow::Result<()> {
+    let repo_path = args
+        .repo
+        .or_else(|| std::env::var_os("IPFS_PATH").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join(".rust-ipfs")))
+        .unwrap_or_else(|| PathBuf::from(".rust-ipfs"));
+
+    let ipfs = DefaultIpfsBuilder::new()
+        .with_default()
+        .enable_tcp()
+        .set_path(&repo_path)
+        .start()
+        .await
+        .with_context(|| format!("failed to open Rust-IPFS repository at {}", repo_path.display()))?;
+
+    let result = async {
+        match args.command {
+            PequalnpCommand::Get { unixfs_cid } => {
+                let cid: Cid = unixfs_cid.parse().context("invalid UnixFS root CID")?;
+                let value = ipfs.repo().data_store()
+                    .get(&pequalnp::binding_key(&cid))
+                    .await?
+                    .context("no pequalnpHash binding is stored for this UnixFS root CID")?;
+                let record: BindingRecord = serde_json::from_slice(&value)
+                    .context("stored pequalnpHash binding is malformed")?;
+                println!("{}", serde_json::to_string_pretty(&record)?);
+                Ok(())
+            }
+            PequalnpCommand::Verify { unixfs_cid, file } => {
+                let cid: Cid = unixfs_cid.parse().context("invalid UnixFS root CID")?;
+                let value = ipfs.repo().data_store()
+                    .get(&pequalnp::binding_key(&cid))
+                    .await?
+                    .context("no pequalnpHash binding is stored for this UnixFS root CID")?;
+                let record: BindingRecord = serde_json::from_slice(&value)
+                    .context("stored pequalnpHash binding is malformed")?;
+                if record.schema != 1 || record.unixfs_root_cid != cid.to_string() {
+                    bail!("stored pequalnpHash binding has an unsupported schema or mismatched root CID");
+                }
+                let variant = Variant::parse(&record.profile)?;
+                let (raw_blake3_cid, full_pequalnp_cid, payload_size) =
+                    pequalnp::hash_file(&file, variant)?;
+                if raw_blake3_cid.to_string() != record.raw_blake3_cid
+                    || full_pequalnp_cid.to_string() != record.pequalnp_cid
+                    || payload_size != record.payload_size
+                {
+                    bail!("verification failed: the file does not match its stored BLAKE3 + pequalnpHash identities");
+                }
+                println!("verified {}", record.pequalnp_cid);
+                Ok(())
+            }
+        }
+    }.await;
+
+    ipfs.exit_daemon().await;
+    result
+}
+
 async fn add_file(
     ipfs: &Ipfs,
     file: &Path,
@@ -435,7 +494,32 @@ async fn add_file(
         }
     }
 
-    completed.context("UnixFS add stream ended without a completion event")
+    let (unixfs_root, dag_size) =
+        completed.context("UnixFS add stream ended without a completion event")?;
+
+    // Keep the full experimental identity in the repo datastore while BLAKE3
+    // remains the operational multihash for every UnixFS block.
+    if let Some(variant) = config.pequalnp_variant {
+        let (raw_blake3_cid, full_pequalnp_cid, payload_size) =
+            pequalnp::hash_file(file, variant)?;
+        let record = BindingRecord {
+            schema: 1,
+            profile: variant.as_str().to_owned(),
+            context: String::from_utf8_lossy(pequalnp::IPFS_FILE_CONTEXT).into_owned(),
+            unixfs_root_cid: unixfs_root.to_string(),
+            raw_blake3_cid: raw_blake3_cid.to_string(),
+            pequalnp_cid: full_pequalnp_cid.to_string(),
+            payload_size,
+        };
+        let value = serde_json::to_vec(&record)?;
+        ipfs.repo()
+            .data_store()
+            .put(&pequalnp::binding_key(&unixfs_root), &value)
+            .await
+            .context("cannot persist pequalnpHash identity binding")?;
+    }
+
+    Ok((unixfs_root, dag_size))
 }
 
 async fn add_tree(
