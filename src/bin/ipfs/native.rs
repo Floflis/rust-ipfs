@@ -795,6 +795,7 @@ mod tests {
                 assert_eq!(args.file, PathBuf::from("./asset.bin"));
             }
             Command::Add(_) => panic!("expected the cid subcommand"),
+            Command::Pequalnp(_) => panic!("expected the cid subcommand"),
         }
     }
 
