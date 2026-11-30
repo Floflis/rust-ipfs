@@ -68,9 +68,9 @@ The streaming implementation uses a fixed 128 KiB read buffer. It does not alloc
 
 The record is stored under a deterministic key derived from the UnixFS root CID:
 
-`/pequalnphash/v1/unixfs-root/<binary CID bytes>`
+`/pequalnphash/v1/unixfs-root/<binary CID bytes>/<profile>`
 
-The JSON value contains:
+The profile suffix allows H1, H2 and H3 records to coexist for the same UnixFS root CID. The JSON value contains:
 
 - schema version;
 - selected H1/H2/H3 profile;
