@@ -80,6 +80,8 @@ The JSON value contains:
 - full pequalnpHash CID;
 - payload byte length.
 
+The complete H1/H2/H3 CID is stored as a canonical base32 multibase string. This is deliberate: the current `ipld_core::cid::Cid` alias is `CidGeneric<64>`, so it cannot represent the 160-byte H2 or 224-byte H3 digest in memory. Rust-IPFS does not attempt to parse these secondary identifiers as operational blockstore CIDs; it preserves their complete CIDv1 bytes in the record.
+
 The association is local repository metadata. It is not automatically embedded in the UnixFS DAG, replicated through Bitswap, exported as a portable signed manifest, or authenticated for remote consumers. A future portable format should sign or otherwise authenticate the association before accepting it from an untrusted source.
 
 ## 🌈 Verification
