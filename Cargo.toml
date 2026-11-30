@@ -106,6 +106,8 @@ zeroize = "1.8.1"
 [dependencies]
 anyhow.workspace = true
 blake3 = "1.8.5"
+sha3 = "0.10.8"
+skein = "0.2.0"
 async-rt.workspace = true
 async-stream.workspace = true
 async-trait.workspace = true
@@ -173,6 +175,7 @@ tokio-util = { workspace = true, default-features = false }
 wasm-bindgen-futures.workspace = true
 
 [dev-dependencies]
+pequalnphash = { git = "https://github.com/danimesq/pequalnpHash", rev = "8bfb191049eb9636304bd9becf4e48cae56a79d5" }
 hex-literal = { default-features = false, version = "1.0.0" }
 tokio = { features = ["full"], workspace = true }
 tracing-subscriber.workspace = true

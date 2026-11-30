@@ -126,6 +126,13 @@ cargo run --bin ipfs -- add -Q -n ./asset.bin
 cargo run --bin ipfs -- add --cid-version 1 ./asset.bin
 cargo run --bin ipfs -- add --hash blake3 ./asset.bin
 
+# Add with BLAKE3 UnixFS CIDs and preserve a full pequalnpHash H1/H2/H3 identity.
+cargo run --bin ipfs -- add --hash blake3 --pequalnp-hash h1 ./asset.bin
+
+# Inspect or verify the preserved secondary identity by its UnixFS file-root CID.
+cargo run --bin ipfs -- pequalnp get <unixfs-root-cid> h1
+cargo run --bin ipfs -- pequalnp verify <unixfs-root-cid> h1 ./asset.bin
+
 # Generate a whole-file CIDv1 raw+BLAKE3 identity matching an Iroh blob hash.
 cargo run --bin ipfs -- cid --iroh-hash ./asset.bin
 ```
@@ -157,6 +164,31 @@ This is deliberately **not UnixFS**:
 Kubo's default UnixFS chunker is `size-262144` (256 KiB). The 2 MiB figure is the Bitswap block-size interoperability ceiling, not the point at which Kubo first starts chunking. The BLAKE3 multicodec code `0x1e` is currently marked draft, so consumers must explicitly support it to decode this CID.
 
 Use `ipfs add -n` when you need the address of an IPFS UnixFS import profile; use `ipfs cid --iroh-hash` when you need the BLAKE3 identity of the file bytes themselves.
+
+#### pequalnpHash secondary identities
+
+Implementation details and the current validation status are tracked in [PEQUALNP-SECONDARY-CID.md](./docs/PEQUALNP-SECONDARY-CID.md).
+
+`ipfs add --hash blake3 --pequalnp-hash h1|h2|h3 FILE` keeps BLAKE3 as the operational Multihash for the UnixFS DAG while computing a second whole-file pequalnpHash CIDv1 (raw codec, experimental Multihash code). The full CID is preserved in the repository datastore, indexed by the file's UnixFS root CID.
+
+The import computes three related identifiers:
+
+- **UnixFS root CID:** the normal IPFS path for the imported file, with BLAKE3 used for its UnixFS blocks.
+- **Raw BLAKE3 CID:** CIDv1 + raw codec + BLAKE3-256 over the complete file bytes, useful as an Iroh-style whole-blob identity.
+- **Full pequalnpHash CID:** CIDv1 + raw codec + the selected H1/H2/H3 Multihash, retained as a secondary identity for later verification.
+
+The pequalnpHash frame uses deterministic mode and the explicit context `ipfs/unixfs-file/v1`. The hash is computed incrementally with a fixed-size read buffer; the entire file is not loaded into memory. Before the mapping is saved, Rust-IPFS rebuilds the UnixFS root in hash-only mode and refuses to persist the record if the source file changed during import.
+
+Retrieve and verify a record later:
+
+```bash
+ipfs pequalnp get <unixfs-root-cid>
+ipfs pequalnp verify <unixfs-root-cid> ./retrieved-file.bin
+```
+
+Verification recomputes the raw BLAKE3 CID and full pequalnpHash CID, then rebuilds the BLAKE3 UnixFS root using the feature's fixed profile (CIDv1, 256 KiB chunks, raw leaves, no UnixFS metadata). H1, H2 and H3 records are stored separately for the same UnixFS root CID. The record is local repository metadata, not a signed portable attestation. Do not trust a record copied from an untrusted peer without authenticating its association separately.
+
+This feature is opt-in. It requires `--hash blake3`, and it cannot be combined with `--only-hash` because the secondary mapping is intentionally persisted. In recursive directory imports, a binding is stored for each imported file root, not for the enclosing directory root. The experimental pequalnpHash Multihash codes are not registered standards; other implementations must explicitly recognize them.
 
 #### Virtual paths
 

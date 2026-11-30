@@ -1,4 +1,5 @@
 // Minimal native `ipfs add` CLI for the Rust-IPFS workspace.
+
  //
  // This binary intentionally starts with a focused add implementation. It is not yet a
  // full Kubo replacement; unsupported Kubo import flags are rejected by Clap.
@@ -10,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, bail};
+use pequalnp::{BindingRecord, Variant};
 use clap::{Args, Parser, Subcommand};
 use futures::StreamExt;
 use ipld_core::cid::{Cid, Version};
@@ -17,6 +19,7 @@ use multihash::Multihash;
 use multihash_codetable::Code;
 use rust_ipfs::{
     Block, Ipfs,
+    repo::DataStore,
     builder::DefaultIpfsBuilder,
     unixfs::{
         UnixfsStatus,
@@ -29,7 +32,7 @@ use rust_ipfs::{
     name = "ipfs",
     version,
     about = "Rust-IPFS command-line interface",
-    long_about = "Rust-IPFS native command-line interface.\n\nAvailable commands:\n  add  Import files and directories using the UnixFS content-addressing profile.\n  cid  Generate a standalone whole-file CID using an explicit hash profile.\n\nRun 'ipfs <COMMAND> --help' for command-specific options.",
+    long_about = "Rust-IPFS native command-line interface.\n\nAvailable commands:\n  add  Import files and directories using the UnixFS content-addressing profile.\n  cid  Generate a standalone whole-file CID using an explicit hash profile.\n  pequalnp  Inspect or verify a stored secondary identity.\n\nRun 'ipfs <COMMAND> --help' for command-specific options.",
     after_help = "WARNING: 'cid --iroh-hash' currently rejects files of 10 MB (10,000,000 bytes) or larger. This is a temporary CLI policy limit, not a BLAKE3 algorithm limit."
 )]
 struct Cli {
@@ -46,6 +49,8 @@ enum Command {
         after_help = "WARNING: files of 10 MB (10,000,000 bytes) or larger are currently unsupported by this command. The command rejects them before reading their contents. This is a temporary CLI policy limit, not a BLAKE3 or Iroh hashing limit."
     )]
     Cid(CidArgs),
+    /// Inspect or verify a locally stored pequalnpHash identity binding.
+    Pequalnp(PequalnpArgs),
 }
 
 #[derive(Debug, Args)]
@@ -89,6 +94,11 @@ struct AddArgs {
     #[arg(long, value_parser = ["sha2-256", "blake3"], default_value = "sha2-256")]
     hash: String,
 
+    /// Compute and persist a full-file pequalnpHash CID alongside BLAKE3 UnixFS CIDs.
+    /// Use h1, h2, or h3. Requires --hash blake3 and a persistent add (not --only-hash).
+    #[arg(long = "pequalnp-hash", value_parser = ["h1", "h2", "h3"])]
+    pequalnp_hash: Option<String>,
+
     /// Use raw leaves. CIDv1 enables raw leaves by default.
     #[arg(long)]
     raw_leaves: bool,
@@ -127,6 +137,24 @@ struct OutputEntry {
     name: String,
 }
 
+#[derive(Debug, Args)]
+struct PequalnpArgs {
+    #[command(subcommand)]
+    command: PequalnpCommand,
+
+    /// Repository path. Defaults to IPFS_PATH or ~/.rust-ipfs.
+    #[arg(long = "repo", value_name = "PATH")]
+    repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum PequalnpCommand {
+    /// Print the secondary identity stored for a UnixFS root CID and profile (h1, h2, or h3).
+    Get { unixfs_cid: String, profile: String },
+    /// Recompute BLAKE3 and pequalnpHash for a local file and compare with its stored record.
+    Verify { unixfs_cid: String, profile: String, file: PathBuf },
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ImportConfig {
     cid_version: Version,
@@ -134,6 +162,7 @@ struct ImportConfig {
     raw_leaves: bool,
     only_hash: bool,
     pin: bool,
+    pequalnp_variant: Option<Variant>,
 }
 
 #[tokio::main]
@@ -143,6 +172,7 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Add(args) => run_add(args).await,
         Command::Cid(args) => run_cid(args),
+        Command::Pequalnp(args) => run_pequalnp(args).await,
     }
 }
 
@@ -233,6 +263,14 @@ async fn run_add(mut args: AddArgs) -> anyhow::Result<()> {
         other => bail!("unsupported hash function: {other}"),
     };
 
+    let pequalnp_variant = args.pequalnp_hash.as_deref().map(Variant::parse).transpose()?;
+    if pequalnp_variant.is_some() && hasher != Code::Blake3_256 {
+        bail!("--pequalnp-hash requires --hash blake3 so the operational UnixFS CID uses BLAKE3");
+    }
+    if pequalnp_variant.is_some() && args.only_hash {
+        bail!("--pequalnp-hash persists a secondary identity record; it cannot be combined with --only-hash");
+    }
+
     let cid_version = resolve_cid_version(args.cid_version, hasher, args.raw_leaves);
 
     let config = ImportConfig {
@@ -241,6 +279,7 @@ async fn run_add(mut args: AddArgs) -> anyhow::Result<()> {
         raw_leaves: args.raw_leaves || cid_version == Version::V1,
         only_hash: args.only_hash,
         pin: args.pin,
+        pequalnp_variant,
     };
 
     let repo_path = args
@@ -364,6 +403,113 @@ async fn add_inputs(
     Ok(())
 }
 
+
+async fn run_pequalnp(args: PequalnpArgs) -> anyhow::Result<()> {
+    let repo_path = args
+        .repo
+        .or_else(|| std::env::var_os("IPFS_PATH").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from).map(|home| home.join(".rust-ipfs")))
+        .unwrap_or_else(|| PathBuf::from(".rust-ipfs"));
+
+    let ipfs = DefaultIpfsBuilder::new()
+        .with_default()
+        .enable_tcp()
+        .set_path(&repo_path)
+        .start()
+        .await
+        .with_context(|| format!("failed to open Rust-IPFS repository at {}", repo_path.display()))?;
+
+    let result: anyhow::Result<()> = async {
+        match args.command {
+            PequalnpCommand::Get { unixfs_cid, profile } => {
+                let cid: Cid = unixfs_cid.parse().context("invalid UnixFS root CID")?;
+                let variant = Variant::parse(&profile)?;
+                let value = ipfs.repo().data_store()
+                    .get(&pequalnp::binding_key(&cid, variant))
+                    .await?
+                    .context("no pequalnpHash binding is stored for this UnixFS root CID")?;
+                let record: BindingRecord = serde_json::from_slice(&value)
+                    .context("stored pequalnpHash binding is malformed")?;
+                println!("{}", serde_json::to_string_pretty(&record)?);
+                Ok(())
+            }
+            PequalnpCommand::Verify { unixfs_cid, profile, file } => {
+                let cid: Cid = unixfs_cid.parse().context("invalid UnixFS root CID")?;
+                let variant = Variant::parse(&profile)?;
+                let value = ipfs.repo().data_store()
+                    .get(&pequalnp::binding_key(&cid, variant))
+                    .await?
+                    .context("no pequalnpHash binding is stored for this UnixFS root CID")?;
+                let record: BindingRecord = serde_json::from_slice(&value)
+                    .context("stored pequalnpHash binding is malformed")?;
+                if record.schema != 1 || record.unixfs_root_cid != cid.to_string() {
+                    bail!("stored pequalnpHash binding has an unsupported schema or mismatched root CID");
+                }
+                if record.profile != variant.as_str() {
+                    bail!("stored pequalnpHash profile does not match the requested profile");
+                }
+                let (raw_blake3_cid, full_pequalnp_cid, payload_size) =
+                    pequalnp::hash_file(&file, variant)?;
+                if raw_blake3_cid.to_string() != record.raw_blake3_cid
+                    || full_pequalnp_cid.to_string() != record.pequalnp_cid
+                    || payload_size != record.payload_size
+                {
+                    bail!("verification failed: the file does not match its stored BLAKE3 + pequalnpHash identities");
+                }
+
+                let rebuilt_root = compute_unixfs_root(
+                    &ipfs,
+                    &file,
+                    Version::V1,
+                    Code::Blake3_256,
+                    true,
+                ).await?;
+                if rebuilt_root != cid {
+                    bail!("verification failed: the file does not rebuild to the stored BLAKE3 UnixFS root CID");
+                }
+
+                println!("verified {} (BLAKE3 UnixFS + raw BLAKE3 + pequalnpHash)", record.pequalnp_cid);
+                Ok(())
+            }
+        }
+    }.await;
+
+    ipfs.exit_daemon().await;
+    result
+}
+
+
+/// Rebuild a UnixFS file root without persisting blocks, using the exact import
+/// profile recorded by this CLI feature.
+async fn compute_unixfs_root(
+    ipfs: &Ipfs,
+    file: &Path,
+    cid_version: Version,
+    hasher: Code,
+    raw_leaves: bool,
+) -> anyhow::Result<Cid> {
+    let mut add = ipfs
+        .add_unixfs(file.to_path_buf())
+        .cid_version(cid_version)
+        .hasher(hasher)
+        .raw_leaves(raw_leaves)
+        .pin(false)
+        .only_hash();
+
+    let mut root = None;
+    while let Some(status) = add.next().await {
+        match status {
+            UnixfsStatus::ProgressStatus { .. } => {}
+            UnixfsStatus::FailedStatus { error, .. } => return Err(error.into()),
+            UnixfsStatus::CompletedStatus { path, .. } => {
+                root = path.root().cid().copied();
+            }
+        }
+    }
+
+    root.context("hash-only UnixFS rebuild ended without a root CID")
+}
+
 async fn add_file(
     ipfs: &Ipfs,
     file: &Path,
@@ -397,7 +543,42 @@ async fn add_file(
         }
     }
 
-    completed.context("UnixFS add stream ended without a completion event")
+    let (unixfs_root, dag_size) =
+        completed.context("UnixFS add stream ended without a completion event")?;
+
+    // Keep the full experimental identity in the repo datastore while BLAKE3
+    // remains the operational multihash for every UnixFS block.
+    if let Some(variant) = config.pequalnp_variant {
+        let (raw_blake3_cid, full_pequalnp_cid, payload_size) =
+            pequalnp::hash_file(file, variant)?;
+        let rebuilt_root = compute_unixfs_root(
+            ipfs,
+            file,
+            config.cid_version,
+            config.hasher,
+            config.raw_leaves,
+        ).await?;
+        if rebuilt_root != unixfs_root {
+            bail!("input changed during import; refusing to persist a mismatched pequalnpHash binding");
+        }
+        let record = BindingRecord {
+            schema: 1,
+            profile: variant.as_str().to_owned(),
+            context: String::from_utf8_lossy(pequalnp::IPFS_FILE_CONTEXT).into_owned(),
+            unixfs_root_cid: unixfs_root.to_string(),
+            raw_blake3_cid: raw_blake3_cid.to_string(),
+            pequalnp_cid: full_pequalnp_cid.to_string(),
+            payload_size,
+        };
+        let value = serde_json::to_vec(&record)?;
+        ipfs.repo()
+            .data_store()
+            .put(&pequalnp::binding_key(&unixfs_root, variant), &value)
+            .await
+            .context("cannot persist pequalnpHash identity binding")?;
+    }
+
+    Ok((unixfs_root, dag_size))
 }
 
 async fn add_tree(
@@ -583,6 +764,7 @@ mod tests {
         let help = error.to_string();
         assert!(help.contains("add"));
         assert!(help.contains("cid"));
+        assert!(help.contains("pequalnp"));
         assert!(help.contains("10 MB"));
     }
 
@@ -613,6 +795,7 @@ mod tests {
                 assert_eq!(args.file, PathBuf::from("./asset.bin"));
             }
             Command::Add(_) => panic!("expected the cid subcommand"),
+            Command::Pequalnp(_) => panic!("expected the cid subcommand"),
         }
     }
 
@@ -674,6 +857,33 @@ mod tests {
         };
         assert!(args.quieter);
         assert!(!args.quiet);
+    }
+
+    #[test]
+    fn parses_pequalnp_secondary_identity_import() {
+        let cli = Cli::try_parse_from([
+            "ipfs", "add", "--hash", "blake3", "--pequalnp-hash", "h2", "./asset.bin",
+        ]).unwrap();
+        let Command::Add(args) = cli.command else {
+            panic!("expected the add subcommand");
+        };
+        assert_eq!(args.hash, "blake3");
+        assert_eq!(args.pequalnp_hash.as_deref(), Some("h2"));
+    }
+
+    #[test]
+    fn parses_pequalnp_verify_command() {
+        let cli = Cli::try_parse_from([
+            "ipfs", "pequalnp", "verify", "bafy-root", "h2", "./asset.bin",
+        ]).unwrap();
+        let Command::Pequalnp(args) = cli.command else {
+            panic!("expected the pequalnp subcommand");
+        };
+        assert!(matches!(
+            args.command,
+            PequalnpCommand::Verify { ref unixfs_cid, ref profile, ref file }
+                if unixfs_cid == "bafy-root" && profile == "h2" && file.as_path() == Path::new("./asset.bin")
+        ));
     }
 
     #[test]
