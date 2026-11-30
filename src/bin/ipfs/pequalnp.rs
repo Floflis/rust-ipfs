@@ -10,8 +10,8 @@ use anyhow::{Context, ensure};
 use ipld_core::cid::Cid;
 use multibase::{Base, encode as encode_multibase};
 use multihash::Multihash;
-use sha3::{Digest, Sha3_512};
-use skein::{Skein1024_1024, Skein256_256, Skein512_512};
+use sha3::{Digest as Sha3Digest, Sha3_512};
+use skein::{Digest as SkeinDigest, Skein1024_1024, Skein256_256, Skein512_512};
 
 const RAW_CODEC: u64 = 0x55;
 const DOMAIN: &[u8] = b"pequalnpHash";
