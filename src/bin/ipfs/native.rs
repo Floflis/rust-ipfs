@@ -1,4 +1,6 @@
 // Minimal native `ipfs add` CLI for the Rust-IPFS workspace.
+
+mod pequalnp;
  //
  // This binary intentionally starts with a focused add implementation. It is not yet a
  // full Kubo replacement; unsupported Kubo import flags are rejected by Clap.
