@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, bail};
+use pequalnp::{BindingRecord, Variant};
 use clap::{Args, Parser, Subcommand};
 use futures::StreamExt;
 use ipld_core::cid::{Cid, Version};
@@ -17,6 +18,7 @@ use multihash::Multihash;
 use multihash_codetable::Code;
 use rust_ipfs::{
     Block, Ipfs,
+    repo::DataStore,
     builder::DefaultIpfsBuilder,
     unixfs::{
         UnixfsStatus,
@@ -46,6 +48,8 @@ enum Command {
         after_help = "WARNING: files of 10 MB (10,000,000 bytes) or larger are currently unsupported by this command. The command rejects them before reading their contents. This is a temporary CLI policy limit, not a BLAKE3 or Iroh hashing limit."
     )]
     Cid(CidArgs),
+    /// Inspect or verify a locally stored pequalnpHash identity binding.
+    Pequalnp(PequalnpArgs),
 }
 
 #[derive(Debug, Args)]
@@ -89,6 +93,11 @@ struct AddArgs {
     #[arg(long, value_parser = ["sha2-256", "blake3"], default_value = "sha2-256")]
     hash: String,
 
+    /// Compute and persist a full-file pequalnpHash CID alongside BLAKE3 UnixFS CIDs.
+    /// Use h1, h2, or h3. Requires --hash blake3 and a persistent add (not --only-hash).
+    #[arg(long = "pequalnp-hash", value_parser = ["h1", "h2", "h3"])]
+    pequalnp_hash: Option<String>,
+
     /// Use raw leaves. CIDv1 enables raw leaves by default.
     #[arg(long)]
     raw_leaves: bool,
@@ -127,6 +136,24 @@ struct OutputEntry {
     name: String,
 }
 
+#[derive(Debug, Args)]
+struct PequalnpArgs {
+    #[command(subcommand)]
+    command: PequalnpCommand,
+
+    /// Repository path. Defaults to IPFS_PATH or ~/.rust-ipfs.
+    #[arg(long = "repo", value_name = "PATH")]
+    repo: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum PequalnpCommand {
+    /// Print the secondary identity stored for a UnixFS root CID.
+    Get { unixfs_cid: String },
+    /// Recompute BLAKE3 and pequalnpHash for a local file and compare with its stored record.
+    Verify { unixfs_cid: String, file: PathBuf },
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ImportConfig {
     cid_version: Version,
@@ -134,6 +161,7 @@ struct ImportConfig {
     raw_leaves: bool,
     only_hash: bool,
     pin: bool,
+    pequalnp_variant: Option<Variant>,
 }
 
 #[tokio::main]
@@ -143,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Add(args) => run_add(args).await,
         Command::Cid(args) => run_cid(args),
+        Command::Pequalnp(args) => run_pequalnp(args).await,
     }
 }
 
@@ -233,6 +262,14 @@ async fn run_add(mut args: AddArgs) -> anyhow::Result<()> {
         other => bail!("unsupported hash function: {other}"),
     };
 
+    let pequalnp_variant = args.pequalnp_hash.as_deref().map(Variant::parse).transpose()?;
+    if pequalnp_variant.is_some() && hasher != Code::Blake3_256 {
+        bail!("--pequalnp-hash requires --hash blake3 so the operational UnixFS CID uses BLAKE3");
+    }
+    if pequalnp_variant.is_some() && args.only_hash {
+        bail!("--pequalnp-hash persists a secondary identity record; it cannot be combined with --only-hash");
+    }
+
     let cid_version = resolve_cid_version(args.cid_version, hasher, args.raw_leaves);
 
     let config = ImportConfig {
@@ -241,6 +278,7 @@ async fn run_add(mut args: AddArgs) -> anyhow::Result<()> {
         raw_leaves: args.raw_leaves || cid_version == Version::V1,
         only_hash: args.only_hash,
         pin: args.pin,
+        pequalnp_variant,
     };
 
     let repo_path = args
