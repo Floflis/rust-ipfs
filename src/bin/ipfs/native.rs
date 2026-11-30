@@ -149,7 +149,7 @@ struct PequalnpArgs {
 
 #[derive(Debug, Subcommand)]
 enum PequalnpCommand {
-    /// Print the secondary identity stored for a UnixFS root CID.
+    /// Print the secondary identity stored for a UnixFS root CID and profile (h1, h2, or h3).
     Get { unixfs_cid: String, profile: String },
     /// Recompute BLAKE3 and pequalnpHash for a local file and compare with its stored record.
     Verify { unixfs_cid: String, profile: String, file: PathBuf },
@@ -873,15 +873,15 @@ mod tests {
     #[test]
     fn parses_pequalnp_verify_command() {
         let cli = Cli::try_parse_from([
-            "ipfs", "pequalnp", "verify", "bafy-root", "./asset.bin",
+            "ipfs", "pequalnp", "verify", "bafy-root", "h2", "./asset.bin",
         ]).unwrap();
         let Command::Pequalnp(args) = cli.command else {
             panic!("expected the pequalnp subcommand");
         };
         assert!(matches!(
             args.command,
-            PequalnpCommand::Verify { ref unixfs_cid, ref file }
-                if unixfs_cid == "bafy-root" && file.as_path() == Path::new("./asset.bin")
+            PequalnpCommand::Verify { ref unixfs_cid, ref profile, ref file }
+                if unixfs_cid == "bafy-root" && profile == "h2" && file.as_path() == Path::new("./asset.bin")
         ));
     }
 
