@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, ensure};
-use ipld_core::cid::{Cid, Version};
+use ipld_core::cid::Cid;
 use multihash::Multihash;
 use sha3::{Digest, Sha3_512};
 use skein::{Skein1024_1024, Skein256_256, Skein512_512};
@@ -260,6 +260,7 @@ pub struct BindingRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ipld_core::cid::Version;
     use std::io::Cursor;
 
     fn stream_hash(data: &[u8], variant: Variant, chunk_size: usize) -> (Cid, Cid) {
