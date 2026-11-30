@@ -854,6 +854,33 @@ mod tests {
     }
 
     #[test]
+    fn parses_pequalnp_secondary_identity_import() {
+        let cli = Cli::try_parse_from([
+            "ipfs", "add", "--hash", "blake3", "--pequalnp-hash", "h2", "./asset.bin",
+        ]).unwrap();
+        let Command::Add(args) = cli.command else {
+            panic!("expected the add subcommand");
+        };
+        assert_eq!(args.hash, "blake3");
+        assert_eq!(args.pequalnp_hash.as_deref(), Some("h2"));
+    }
+
+    #[test]
+    fn parses_pequalnp_verify_command() {
+        let cli = Cli::try_parse_from([
+            "ipfs", "pequalnp", "verify", "bafy-root", "./asset.bin",
+        ]).unwrap();
+        let Command::Pequalnp(args) = cli.command else {
+            panic!("expected the pequalnp subcommand");
+        };
+        assert!(matches!(
+            args.command,
+            PequalnpCommand::Verify { ref unixfs_cid, ref file }
+                if unixfs_cid == "bafy-root" && file == Path::new("./asset.bin")
+        ));
+    }
+
+    #[test]
     fn virtual_paths_keep_nested_segments() {
         assert_eq!(
             validate_virtual_path("collection/metadata.json").unwrap(),
