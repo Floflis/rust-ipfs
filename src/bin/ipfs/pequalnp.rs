@@ -256,9 +256,11 @@ pub fn hash_file(path: &Path, variant: Variant) -> anyhow::Result<(Cid, String, 
 }
 
 /// Stable datastore key for the secondary identity record.
-pub fn binding_key(unixfs_root: &Cid) -> Vec<u8> {
+pub fn binding_key(unixfs_root: &Cid, variant: Variant) -> Vec<u8> {
     let mut key = b"/pequalnphash/v1/unixfs-root/".to_vec();
     key.extend_from_slice(&unixfs_root.to_bytes());
+    key.push(b'/');
+    key.extend_from_slice(variant.as_str().as_bytes());
     key
 }
 
