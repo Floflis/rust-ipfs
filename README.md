@@ -167,6 +167,8 @@ Use `ipfs add -n` when you need the address of an IPFS UnixFS import profile; us
 
 #### pequalnpHash secondary identities
 
+Implementation details and the current validation status are tracked in [PEQUALNP-SECONDARY-CID.md](./docs/PEQUALNP-SECONDARY-CID.md).
+
 `ipfs add --hash blake3 --pequalnp-hash h1|h2|h3 FILE` keeps BLAKE3 as the operational Multihash for the UnixFS DAG while computing a second whole-file pequalnpHash CIDv1 (raw codec, experimental Multihash code). The full CID is preserved in the repository datastore, indexed by the file's UnixFS root CID.
 
 The import computes three related identifiers:
