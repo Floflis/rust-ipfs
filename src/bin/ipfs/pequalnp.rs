@@ -69,6 +69,14 @@ impl Variant {
     }
 }
 
+fn encode_varint(mut value: u64, output: &mut Vec<u8>) {
+    while value >= 0x80 {
+        output.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    output.push(value as u8);
+}
+
 enum Components {
     H1 {
         blake3: blake3::Hasher,
