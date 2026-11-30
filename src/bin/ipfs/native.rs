@@ -760,6 +760,7 @@ mod tests {
         let help = error.to_string();
         assert!(help.contains("add"));
         assert!(help.contains("cid"));
+        assert!(help.contains("pequalnp"));
         assert!(help.contains("10 MB"));
     }
 
@@ -876,7 +877,7 @@ mod tests {
         assert!(matches!(
             args.command,
             PequalnpCommand::Verify { ref unixfs_cid, ref file }
-                if unixfs_cid == "bafy-root" && file == Path::new("./asset.bin")
+                if unixfs_cid == "bafy-root" && file.as_path() == Path::new("./asset.bin")
         ));
     }
 
