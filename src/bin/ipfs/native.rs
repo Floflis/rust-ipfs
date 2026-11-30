@@ -453,27 +453,14 @@ async fn run_pequalnp(args: PequalnpArgs) -> anyhow::Result<()> {
                     bail!("verification failed: the file does not match its stored BLAKE3 + pequalnpHash identities");
                 }
 
-                // Rebuild the UnixFS file root in hash-only mode using the import
-                // profile fixed by this feature: CIDv1, BLAKE3, 256 KiB chunks,
-                // raw leaves and no UnixFS metadata.
-                let mut add = ipfs
-                    .add_unixfs(file.clone())
-                    .cid_version(Version::V1)
-                    .hasher(Code::Blake3_256)
-                    .raw_leaves(true)
-                    .pin(false)
-                    .only_hash();
-                let mut rebuilt_root = None;
-                while let Some(status) = add.next().await {
-                    match status {
-                        UnixfsStatus::ProgressStatus { .. } => {}
-                        UnixfsStatus::FailedStatus { error, .. } => return Err(error.into()),
-                        UnixfsStatus::CompletedStatus { path, .. } => {
-                            rebuilt_root = path.root().cid().copied();
-                        }
-                    }
-                }
-                if rebuilt_root != Some(cid) {
+                let rebuilt_root = compute_unixfs_root(
+                    ipfs,
+                    &file,
+                    Version::V1,
+                    Code::Blake3_256,
+                    true,
+                ).await?;
+                if rebuilt_root != cid {
                     bail!("verification failed: the file does not rebuild to the stored BLAKE3 UnixFS root CID");
                 }
 
@@ -485,6 +472,38 @@ async fn run_pequalnp(args: PequalnpArgs) -> anyhow::Result<()> {
 
     ipfs.exit_daemon().await;
     result
+}
+
+
+/// Rebuild a UnixFS file root without persisting blocks, using the exact import
+/// profile recorded by this CLI feature.
+async fn compute_unixfs_root(
+    ipfs: &Ipfs,
+    file: &Path,
+    cid_version: Version,
+    hasher: Code,
+    raw_leaves: bool,
+) -> anyhow::Result<Cid> {
+    let mut add = ipfs
+        .add_unixfs(file.to_path_buf())
+        .cid_version(cid_version)
+        .hasher(hasher)
+        .raw_leaves(raw_leaves)
+        .pin(false)
+        .only_hash();
+
+    let mut root = None;
+    while let Some(status) = add.next().await {
+        match status {
+            UnixfsStatus::ProgressStatus { .. } => {}
+            UnixfsStatus::FailedStatus { error, .. } => return Err(error.into()),
+            UnixfsStatus::CompletedStatus { path, .. } => {
+                root = path.root().cid().copied();
+            }
+        }
+    }
+
+    root.context("hash-only UnixFS rebuild ended without a root CID")
 }
 
 async fn add_file(
@@ -528,6 +547,16 @@ async fn add_file(
     if let Some(variant) = config.pequalnp_variant {
         let (raw_blake3_cid, full_pequalnp_cid, payload_size) =
             pequalnp::hash_file(file, variant)?;
+        let rebuilt_root = compute_unixfs_root(
+            ipfs,
+            file,
+            config.cid_version,
+            config.hasher,
+            config.raw_leaves,
+        ).await?;
+        if rebuilt_root != unixfs_root {
+            bail!("input changed during import; refusing to persist a mismatched pequalnpHash binding");
+        }
         let record = BindingRecord {
             schema: 1,
             profile: variant.as_str().to_owned(),
